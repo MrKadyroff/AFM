@@ -1172,6 +1172,40 @@ function readOrgId() {
     return "";
 }
 
+// Запросы к нашему API. С конца 2026 websfm.kz ограничил connect-src в CSP
+// ('self', api.websfm.kz, localhost), и fetch со страницы на api.quiq.kz режется.
+// Поэтому в расширении запрос уходит через мост: страница → content.js →
+// service worker расширения (на него CSP сайта не действует). Без расширения
+// (Tampermonkey) остаётся обычный fetch.
+function afmApiFetch(url, init = {}) {
+    if (document.documentElement.dataset.afmBridge !== "1") return fetch(url, init);
+    return new Promise((resolve, reject) => {
+        const id = "afm-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+        const timer = setTimeout(() => {
+            window.removeEventListener("message", onMessage);
+            reject(new Error("Нет ответа от расширения (таймаут)"));
+        }, 20000);
+        function onMessage(e) {
+            if (e.source !== window || !e.data || e.data.__afm !== "res" || e.data.id !== id) return;
+            window.removeEventListener("message", onMessage);
+            clearTimeout(timer);
+            const r = e.data;
+            if (!r.ok) { reject(new Error(r.error || "Ошибка сети")); return; }
+            resolve(new Response(r.body ?? "", {
+                status: r.status,
+                headers: { "Content-Type": r.contentType || "text/plain" }
+            }));
+        }
+        window.addEventListener("message", onMessage);
+        window.postMessage({
+            __afm: "req", id, url,
+            method: init.method || "GET",
+            headers: init.headers || {},
+            body: init.body ?? null
+        }, window.location.origin);
+    });
+}
+
 function afmStatusHeaders() {
     const headers = { 'Content-Type': 'application/json' };
     const token = readStoredValue("access_token");
@@ -1243,7 +1277,7 @@ async function sendAfmStatus(statusValue) {
         showAfmError(`Статус ${what} не отправлен`, "Не найден номер заявки на странице. Проверьте, что форма заполнена и номер операции указан.");
     }
     try {
-        const resp = await fetch(`${AFM_API_BASE}/Application/afmStatus`, {
+        const resp = await afmApiFetch(`${AFM_API_BASE}/Application/afmStatus`, {
             method: 'POST', headers: afmStatusHeaders(), body: JSON.stringify(payload)
         });
         let body = null;
